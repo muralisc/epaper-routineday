@@ -19,6 +19,8 @@ All day, one big countdown to the next deadline, with a 24-hour bar of the day u
 
 During work it also shows time done; mornings and evenings get a rotating quote; sleep, exercise and wind-down get a reminder. The bar's current block is filled, sleep is dotted, and the triangle marks now.
 
+From the end of work (18:30) until exercise (05:30) the screen gets a checker background, with each line of text on a white box, so the switch out of work is hard to miss.
+
 The same day drives [/day/](https://muralisc.github.io/day/) on the website, the Routine watch app and the tmux status line. The model is in `src/routine.py`: change all of them together.
 
 ## Hardware

@@ -16,7 +16,7 @@ import os
 import sys
 import time
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 from routine import DAY, Schedule, duration, label, parse_hhmm
 
@@ -31,6 +31,12 @@ PICDIR = os.path.join(_WAVESHARE_HOME, 'e-Paper/RaspberryPi_JetsonNano/python/pi
 FONT_PATH = os.path.join(PICDIR, 'Font.ttc')
 
 W, H = 360, 240   # landscape
+
+# From the end of work until exercise the screen gets a checker background,
+# so stopping work is impossible to miss. It goes back to white at exercise.
+CHECKER_PHASES = {'evening', 'wind', 'sleep'}
+CHECKER = 8        # square size in pixels
+PAD = 4            # white margin around each line of text on the checker
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s: %(message)s')
 logger = logging.getLogger(__name__)
@@ -75,10 +81,15 @@ def text_h(draw, text, font):
     return bb[3]
 
 
-def centered(draw, text, font, y):
-    """Draw text centred horizontally with its top at y; return its height."""
+def centered(draw, text, font, y, plates=None):
+    """Draw text centred horizontally with its top at y; return its height.
+
+    If plates is a list, the text's box is added to it (kept white on the checker)."""
     bb = draw.textbbox((0, 0), text, font=font)
-    draw.text(((W - (bb[2] - bb[0])) // 2 - bb[0], y), text, font=font, fill=0)
+    x = (W - (bb[2] - bb[0])) // 2 - bb[0]
+    draw.text((x, y), text, font=font, fill=0)
+    if plates is not None:
+        plates.append(draw.textbbox((x, y), text, font=font))
     return bb[3]
 
 
@@ -123,7 +134,8 @@ def draw_day_bar(draw, sched, phase, minute, y, fonts):
         tx = x(h * 60) - (bb[2] - bb[0]) // 2
         tx = min(max(tx, 2), W - 2 - (bb[2] - bb[0]))
         draw.text((tx, ly), t, font=fonts['tiny'], fill=0)
-    return (ly - y) + text_h(draw, "00", fonts['tiny'])
+    # Area kept white on the checker: marker, bar and hour labels.
+    return (2, y - 1, W - 3, ly + text_h(draw, "00", fonts['tiny']))
 
 
 def build_image(now, sched, fonts):
@@ -131,11 +143,12 @@ def build_image(now, sched, fonts):
     draw = ImageDraw.Draw(image)
     phase, left, elapsed = sched.status(now)
     minute = now.hour * 60 + now.minute + now.second / 60
+    plates = []   # boxes kept white when the checker is on
 
     y = 8
     header = f"{phase.name}  ·  {phase.target} {label(phase.end)}".upper()
-    y += centered(draw, header, fonts['small'], y) + 4
-    y += centered(draw, duration(left), fonts['big'], y) + 6
+    y += centered(draw, header, fonts['small'], y, plates) + 4
+    y += centered(draw, duration(left), fonts['big'], y, plates) + 6
 
     if phase.id == 'work':
         lines = [f"{duration(elapsed)} in  ·  {label(phase.start)} - {label(phase.end)}"]
@@ -144,16 +157,33 @@ def build_image(now, sched, fonts):
     else:
         lines = QUOTES[(now.hour * 6 + now.minute // 10) % len(QUOTES)].split('\n')
     for line in lines:
-        y += centered(draw, line, fonts['med'], y) + 4
+        y += centered(draw, line, fonts['med'], y, plates) + 4
 
     # Footer pinned to the bottom, day bar just above it.
     footer = f"{now.strftime('%H:%M')}   {now.strftime('%a %d %b')}   bed {label(sched.bed)}"
     fh = text_h(draw, footer, fonts['time'])
     fy = H - 8 - fh
     bar_y = fy - 10 - 40
-    draw_day_bar(draw, sched, phase, minute, bar_y, fonts)
-    centered(draw, footer, fonts['time'], fy)
+    plates.append(draw_day_bar(draw, sched, phase, minute, bar_y, fonts))
+    centered(draw, footer, fonts['time'], fy, plates)
+
+    if phase.id in CHECKER_PHASES:
+        image = on_checker(image, plates)
     return image
+
+
+def on_checker(image, plates):
+    """Put the drawn content on a checker background, on white plates."""
+    bg = Image.new('1', (W, H), 255)
+    d = ImageDraw.Draw(bg)
+    for cy in range(0, H, CHECKER):
+        for cx in range((cy // CHECKER % 2) * CHECKER, W, 2 * CHECKER):
+            d.rectangle([cx, cy, cx + CHECKER - 1, cy + CHECKER - 1], fill=0)
+    for x0, y0, x1, y1 in plates:
+        d.rectangle([x0 - PAD, y0 - PAD, x1 + PAD, y1 + PAD], fill=255)
+    ink = ImageChops.invert(image.convert('L')).point(lambda v: 255 if v else 0).convert('1')
+    bg.paste(0, mask=ink)
+    return bg
 
 
 def parse_time(s):
