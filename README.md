@@ -1,23 +1,25 @@
 # epaper-routineday
 
-A focused workday timer for the [Waveshare 3.52" e-Paper HAT](https://www.waveshare.com/3.52inch-e-paper-hat.htm) on a Raspberry Pi.
+A routine-day clock for the [Waveshare 3.52" e-Paper HAT](https://www.waveshare.com/3.52inch-e-paper-hat.htm) on a Raspberry Pi.
 
 ## What it shows
 
-**During work hours** — the screen is dominated by two numbers: how long you've been at it and how long until you're done.
+All day, one big countdown to the next deadline, with a 24-hour bar of the day underneath:
 
-```
-         ELAPSED
-         4h 53m
-  ──────────────────────────────
-         REMAINING
-         4h 07m
-  ──────────────────────────────
-  09:30  [========|======]  18:30
-          14:23   Sat 21 Jun
-```
+| Block | Default | Counts down to |
+|---|---|---|
+| exercise | 05:30 – 06:00 | move until 06:00 |
+| morning | 06:00 – 09:30 | work starts 09:30 |
+| work | 09:30 – 18:30 | stop work at 18:30 |
+| evening | 18:30 – 21:00 | wind-down at 21:00 |
+| wind down | 21:00 – 22:00 | lights out 22:00 |
+| sleep | 22:00 – 05:30 | wake at 05:30 |
 
-**Outside work hours** — current time and a rotating funny quote.
+![Work](docs/work.png) ![Evening](docs/evening.png)
+
+During work it also shows time done; mornings and evenings get a rotating quote; sleep, exercise and wind-down get a reminder. The bar's current block is filled, sleep is dotted, and the triangle marks now.
+
+The same day drives [/day/](https://muralisc.github.io/day/) on the website, the Routine watch app and the tmux status line. The model is in `src/routine.py`: change all of them together.
 
 ## Hardware
 
@@ -53,11 +55,14 @@ pip install pillow RPi.GPIO spidev
 ## Usage
 
 ```bash
-# Default work window: 09:30 – 18:30
+# Default day: wake 05:30, work 09:30 – 18:30, bed 22:00
 sudo python3 src/time_display.py
 
-# Custom hours
-sudo python3 src/time_display.py --start 0800 --end 1700
+# Custom day
+sudo python3 src/time_display.py --wake 0630 --sleep 8 --start 0800 --end 1700
+
+# Render one frame to a PNG, on any machine (needs only Pillow)
+python3 src/time_display.py --preview out.png --at 1915 --font /path/to/font.ttf
 ```
 
 Stop with `Ctrl+C` — the display is cleared and put to sleep cleanly.
@@ -66,7 +71,16 @@ Stop with `Ctrl+C` — the display is cleared and put to sleep cleanly.
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--start HHMM` | `0930` | Work start time |
-| `--end HHMM` | `1830` | Work end time |
+| `--wake HHMM` | `0530` | Wake time |
+| `--exercise MIN` | `30` | Exercise minutes after waking |
+| `--start HHMM` | `0930` | Work start |
+| `--end HHMM` | `1830` | Work end |
+| `--wind HOURS` | `1` | Wind-down before bed |
+| `--sleep HOURS` | `7.5` | Hours of sleep (bed = wake − sleep) |
+| `--preview PNG` | | Render one frame and exit, no display needed |
+| `--at HHMM` | now | Time to render with `--preview` |
+| `--font PATH` | Waveshare `Font.ttc` | Font file |
+
+Times that overlap (say, work ending after wind-down starts) are rejected.
 
 The display refreshes once per minute at the minute boundary.

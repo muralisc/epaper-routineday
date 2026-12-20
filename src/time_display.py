@@ -1,11 +1,24 @@
 #!/usr/bin/python3
-import sys
-import os
-import time
+"""Routine day clock for the Waveshare 3.52" e-paper HAT (360x240, black/white).
+
+All day it shows one big countdown to the next deadline (stop work 18:30,
+wind-down 21:00, bed 22:00, wake 05:30 ...) plus a 24-hour bar of the day.
+The day model lives in routine.py, shared with the web page, watch app
+and tmux status line.
+
+    sudo python3 src/time_display.py                  # run on the Pi
+    python3 src/time_display.py --preview out.png --at 1915   # render a PNG anywhere
+"""
+import argparse
 import datetime
 import logging
-import argparse
+import os
+import sys
+import time
+
 from PIL import Image, ImageDraw, ImageFont
+
+from routine import DAY, Schedule, duration, label, parse_hhmm
 
 # Waveshare vendor library location.
 # Override with WAVESHARE_EPD_HOME env var if yours is elsewhere.
@@ -15,19 +28,19 @@ _WAVESHARE_HOME = os.environ.get(
 )
 LIBDIR = os.path.join(_WAVESHARE_HOME, 'e-Paper/RaspberryPi_JetsonNano/python/lib')
 PICDIR = os.path.join(_WAVESHARE_HOME, 'e-Paper/RaspberryPi_JetsonNano/python/pic')
+FONT_PATH = os.path.join(PICDIR, 'Font.ttc')
 
-if not os.path.isdir(LIBDIR):
-    sys.exit(f"Waveshare library not found at {LIBDIR}\n"
-             f"Set WAVESHARE_EPD_HOME to the correct path.")
-
-sys.path.append(LIBDIR)
-
-from waveshare_epd import epd3in52
+W, H = 360, 240   # landscape
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s: %(message)s')
 logger = logging.getLogger(__name__)
 
-FONT_PATH = os.path.join(PICDIR, 'Font.ttc')
+# Mornings and evenings get a rotating quote; these blocks get a reminder.
+MESSAGES = {
+    'sleep': "You should be asleep.",
+    'exercise': "Thirty minutes. Just move.",
+    'wind': "Screens off, lights low.",
+}
 
 QUOTES = [
     "Taking life one day at a time.\nCurrently on chapter: Today.",
@@ -45,168 +58,170 @@ QUOTES = [
 ]
 
 
-def fmt_duration(seconds):
-    seconds = abs(int(seconds))
-    h, m = divmod(seconds // 60, 60)
-    if h > 0:
-        return f"{h}h {m:02d}m"
-    return f"{m}m"
+def load_fonts(path):
+    def f(size):
+        return ImageFont.truetype(path, size)
+    return {
+        'big': f(70),      # countdown
+        'med': f(20),      # message / quote
+        'small': f(17),    # header
+        'tiny': f(13),     # bar hour labels
+        'time': f(22),     # footer time and date
+    }
 
 
-def centered(draw, text, font, y, W):
+def text_h(draw, text, font):
     bb = draw.textbbox((0, 0), text, font=font)
-    draw.text(((W - (bb[2] - bb[0])) // 2, y), text, font=font, fill=0)
-    return bb[3] - bb[1]
+    return bb[3]
 
 
-def build_working_image(epd, now, fonts, start_time, end_time):
-    # Landscape: W=360, H=240
-    W, H = epd.height, epd.width
+def centered(draw, text, font, y):
+    """Draw text centred horizontally with its top at y; return its height."""
+    bb = draw.textbbox((0, 0), text, font=font)
+    draw.text(((W - (bb[2] - bb[0])) // 2 - bb[0], y), text, font=font, fill=0)
+    return bb[3]
+
+
+def draw_day_bar(draw, sched, phase, minute, y, fonts):
+    """24-hour bar: one box per block, the current one filled, a marker at now."""
+    x1, x2 = 14, W - 14
+    bar_h = 14
+    top = y + 7          # room for the marker above
+    span = x2 - x1
+
+    def x(m):
+        return x1 + round(m / DAY * span)
+
+    for p in sched.phases:
+        parts = [(p.start, p.end)] if p.end > p.start else [(p.start, DAY), (0, p.end)]
+        for a, b in parts:
+            if b - a <= 0:
+                continue
+            xa, xb = x(a) + 1, x(b) - 1
+            if xb <= xa:
+                continue
+            if p == phase:
+                draw.rectangle([xa, top, xb, top + bar_h], fill=0)
+            elif p.id == 'sleep':
+                # Sleep: dotted, so the night reads differently from the day.
+                draw.rectangle([xa, top, xb, top + bar_h], outline=0)
+                for dx in range(xa + 3, xb - 1, 4):
+                    for dy in range(top + 3, top + bar_h - 1, 4):
+                        draw.point((dx, dy), fill=0)
+            else:
+                draw.rectangle([xa, top, xb, top + bar_h], outline=0)
+
+    # Now marker: a small triangle pointing down at the bar.
+    nx = x1 + minute / DAY * span
+    draw.polygon([(nx - 6, y - 1), (nx + 6, y - 1), (nx, top - 1)], fill=0)
+
+    # Hour labels.
+    ly = top + bar_h + 3
+    for h in (0, 6, 12, 18, 24):
+        t = f"{h:02d}"
+        bb = draw.textbbox((0, 0), t, font=fonts['tiny'])
+        tx = x(h * 60) - (bb[2] - bb[0]) // 2
+        tx = min(max(tx, 2), W - 2 - (bb[2] - bb[0]))
+        draw.text((tx, ly), t, font=fonts['tiny'], fill=0)
+    return (ly - y) + text_h(draw, "00", fonts['tiny'])
+
+
+def build_image(now, sched, fonts):
     image = Image.new('1', (W, H), 255)
     draw = ImageDraw.Draw(image)
-    font_big_work, font_big_offhours, font_med, font_small, font_time = fonts
-    font_big = font_big_work
-    margin = 10
-    GAP = 12
+    phase, left, elapsed = sched.status(now)
+    minute = now.hour * 60 + now.minute + now.second / 60
 
-    # --- Progress calculations ---
-    start_dt = datetime.datetime.combine(now.date(), start_time)
-    end_dt = datetime.datetime.combine(now.date(), end_time)
-    total = (end_dt - start_dt).total_seconds()
-    elapsed = (now - start_dt).total_seconds()
-    remaining = total - elapsed
-    progress = max(0.0, min(1.0, elapsed / total))
+    y = 8
+    header = f"{phase.name}  ·  {phase.target} {label(phase.end)}".upper()
+    y += centered(draw, header, fonts['small'], y) + 4
+    y += centered(draw, duration(left), fonts['big'], y) + 6
 
-    y = GAP
+    if phase.id == 'work':
+        lines = [f"{duration(elapsed)} in  ·  {label(phase.start)} - {label(phase.end)}"]
+    elif phase.id in MESSAGES:
+        lines = [MESSAGES[phase.id]]
+    else:
+        lines = QUOTES[(now.hour * 6 + now.minute // 10) % len(QUOTES)].split('\n')
+    for line in lines:
+        y += centered(draw, line, fonts['med'], y) + 4
 
-    # --- Section 1: ELAPSED ---
-    y += centered(draw, "ELAPSED", font_small, y, W) + 2
-    y += centered(draw, fmt_duration(elapsed), font_big, y, W) + GAP
-
-    # --- Divider ---
-    draw.line([(margin, y), (W - margin, y)], fill=0, width=1)
-    y += GAP + 1
-
-    # --- Section 2: REMAINING ---
-    y += centered(draw, "REMAINING", font_small, y, W) + 2
-    y += centered(draw, fmt_duration(remaining), font_big, y, W) + GAP
-
-    # --- Divider ---
-    draw.line([(margin, y), (W - margin, y)], fill=0, width=1)
-    y += GAP + 1
-
-    # --- Progress bar with start/end labels inline ---
-    start_str = start_time.strftime("%H:%M")
-    end_str = end_time.strftime("%H:%M")
-
-    s_bb = draw.textbbox((0, 0), start_str, font=font_med)
-    s_w, s_h = s_bb[2] - s_bb[0], s_bb[3] - s_bb[1]
-    e_bb = draw.textbbox((0, 0), end_str, font=font_med)
-    e_w = e_bb[2] - e_bb[0]
-
-    bar_h = 12
-    bar_x1 = margin + s_w + 5
-    bar_x2 = W - e_w - margin - 5
-    bar_y1 = y + (s_h - bar_h) // 2
-    bar_y2 = bar_y1 + bar_h
-
-    draw.text((margin, y), start_str, font=font_med, fill=0)
-    draw.text((W - e_w - margin, y), end_str, font=font_med, fill=0)
-
-    fill_x = int(bar_x1 + progress * (bar_x2 - bar_x1))
-    draw.rectangle([bar_x1, bar_y1, bar_x2, bar_y2], outline=0)
-    if fill_x > bar_x1 + 1:
-        draw.rectangle([bar_x1 + 1, bar_y1 + 1, fill_x, bar_y2 - 1], fill=0)
-
-    y = max(bar_y2, y + s_h) + GAP
-
-    # --- Footer: current time + date ---
-    footer = f"{now.strftime('%H:%M')}   {now.strftime('%a %d %b %Y')}"
-    centered(draw, footer, font_time, y, W)
-
-    return image
-
-
-def build_offhours_image(epd, now, fonts):
-    W, H = epd.height, epd.width
-    image = Image.new('1', (W, H), 255)
-    draw = ImageDraw.Draw(image)
-    font_big_work, font_big_offhours, font_med, font_small, font_time = fonts
-    margin = 10
-
-    y = 10
-    y += centered(draw, now.strftime("%H:%M"), font_big_offhours, y, W) + 10
-
-    draw.line([(margin, y), (W - margin, y)], fill=0, width=2)
-    y += 14
-
-    # Quote rotates every 10 minutes
-    quote_idx = (now.hour * 6 + now.minute // 10) % len(QUOTES)
-    for line in QUOTES[quote_idx].split('\n'):
-        y += centered(draw, line, font_med, y, W) + 8
-
+    # Footer pinned to the bottom, day bar just above it.
+    footer = f"{now.strftime('%H:%M')}   {now.strftime('%a %d %b')}   bed {label(sched.bed)}"
+    fh = text_h(draw, footer, fonts['time'])
+    fy = H - 8 - fh
+    bar_y = fy - 10 - 40
+    draw_day_bar(draw, sched, phase, minute, bar_y, fonts)
+    centered(draw, footer, fonts['time'], fy)
     return image
 
 
 def parse_time(s):
     try:
-        return datetime.datetime.strptime(s, "%H%M").time()
-    except ValueError:
-        raise argparse.ArgumentTypeError(f"Invalid time '{s}' — use HHMM format, e.g. 0930")
+        return parse_hhmm(s)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e))
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Waveshare 3.52\" e-paper time display")
-    parser.add_argument("--start", default="0930", type=parse_time,
-                        metavar="HHMM", help="Work start time (default: 0930)")
-    parser.add_argument("--end", default="1830", type=parse_time,
-                        metavar="HHMM", help="Work end time (default: 1830)")
-    args = parser.parse_args()
+    ap = argparse.ArgumentParser(description='Waveshare 3.52" e-paper routine clock')
+    ap.add_argument('--wake', default='0530', type=parse_time, metavar='HHMM', help='wake time (0530)')
+    ap.add_argument('--exercise', default=30, type=int, metavar='MIN', help='exercise minutes after waking (30)')
+    ap.add_argument('--start', default='0930', type=parse_time, metavar='HHMM', help='work start (0930)')
+    ap.add_argument('--end', default='1830', type=parse_time, metavar='HHMM', help='work end (1830)')
+    ap.add_argument('--wind', default=1.0, type=float, metavar='HOURS', help='wind-down before bed (1)')
+    ap.add_argument('--sleep', default=7.5, type=float, metavar='HOURS', help='hours of sleep (7.5)')
+    ap.add_argument('--preview', metavar='PNG', help='render one frame to a PNG and exit (no display needed)')
+    ap.add_argument('--at', type=parse_time, metavar='HHMM', help='with --preview: the time to render')
+    ap.add_argument('--font', metavar='PATH', help='font file (default: Waveshare Font.ttc)')
+    args = ap.parse_args()
 
-    start_time = args.start
-    end_time = args.end
-    logger.info("Work window: %s – %s", start_time.strftime("%H:%M"), end_time.strftime("%H:%M"))
+    sched = Schedule(wake=args.wake, exercise=args.exercise, start=args.start, end=args.end,
+                     wind=round(args.wind * 60), sleep=round(args.sleep * 60))
+    if not sched.is_valid():
+        ap.error('those times overlap (e.g. work running into wind-down)')
+    logger.info('Day: wake %s, work %s-%s, wind-down %s, bed %s', label(sched.wake),
+                label(sched.start), label(sched.end), label(sched.wind_down), label(sched.bed))
+
+    fonts = load_fonts(args.font or FONT_PATH)
+
+    if args.preview:
+        now = datetime.datetime.now()
+        if args.at is not None:
+            now = now.replace(hour=args.at // 60, minute=args.at % 60, second=0)
+        build_image(now, sched, fonts).save(args.preview)
+        logger.info('Wrote %s', args.preview)
+        return
+
+    if not os.path.isdir(LIBDIR):
+        sys.exit(f"Waveshare library not found at {LIBDIR}\n"
+                 f"Set WAVESHARE_EPD_HOME to the correct path.")
+    sys.path.append(LIBDIR)
+    from waveshare_epd import epd3in52
 
     epd = epd3in52.EPD()
-    logger.info("Initializing display")
+    logger.info('Initializing display')
     epd.init()
     epd.Clear()
     # Match display mode used in Waveshare example for clean text rendering
     epd.send_command(0x50)
     epd.send_data(0x17)
 
-    font_big_work = ImageFont.truetype(FONT_PATH, 70)      # elapsed / remaining
-    font_big_offhours = ImageFont.truetype(FONT_PATH, 90)  # off-hours clock
-    font_med = ImageFont.truetype(FONT_PATH, 20)   # start / end times, quote
-    font_small = ImageFont.truetype(FONT_PATH, 17) # section labels
-    font_time = ImageFont.truetype(FONT_PATH, 22)  # current time and date
-    fonts = (font_big_work, font_big_offhours, font_med, font_small, font_time)
-
     try:
         while True:
             now = datetime.datetime.now()
-            in_hours = start_time <= now.time() <= end_time
-
-            if in_hours:
-                image = build_working_image(epd, now, fonts, start_time, end_time)
-            else:
-                image = build_offhours_image(epd, now, fonts)
-
+            image = build_image(now, sched, fonts)
             epd.display(epd.getbuffer(image.rotate(180)))
             epd.lut_GC()
             epd.refresh()
-
-            mode = "work" if in_hours else "off"
-            logger.info("Updated (%s hours) — next update in ~%ds",
-                        mode, 60 - now.second)
+            logger.info('Updated (%s) - next update in ~%ds', sched.status(now)[0].name, 60 - now.second)
 
             # Sleep until the next minute boundary
             now = datetime.datetime.now()
-            sleep_secs = 60 - now.second - now.microsecond / 1e6
-            time.sleep(max(1.0, sleep_secs))
+            time.sleep(max(1.0, 60 - now.second - now.microsecond / 1e6))
 
     except KeyboardInterrupt:
-        logger.info("Stopping — clearing display")
+        logger.info('Stopping - clearing display')
         epd.Clear()
         epd.sleep()
         epd3in52.epdconfig.module_exit(cleanup=True)
