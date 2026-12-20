@@ -32,12 +32,12 @@ FONT_PATH = os.path.join(PICDIR, 'Font.ttc')
 
 W, H = 360, 240   # landscape
 
-# From the end of work until exercise the screen gets a dotted background,
-# so stopping work is easy to notice. It goes back to white at exercise.
-DOTTED_PHASES = {'evening', 'wind', 'sleep'}
-DOT = 2            # dot size in pixels
-GAP = 6            # distance between dots
-PAD = 4            # white margin around each line of text on the dots
+# From the end of work until exercise the screen gets a diagonal-line
+# background, so stopping work is easy to notice. Back to white at exercise.
+LINED_PHASES = {'evening', 'wind', 'sleep'}
+LINE = 2           # line thickness in pixels
+PERIOD = 6         # one line every this many pixels
+PAD = 4            # white margin around each line of text on the lines
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s: %(message)s')
 logger = logging.getLogger(__name__)
@@ -85,7 +85,7 @@ def text_h(draw, text, font):
 def centered(draw, text, font, y, plates=None):
     """Draw text centred horizontally with its top at y; return its height.
 
-    If plates is a list, the text's box is added to it (kept white on the dots)."""
+    If plates is a list, the text's box is added to it (kept white on the lines)."""
     bb = draw.textbbox((0, 0), text, font=font)
     x = (W - (bb[2] - bb[0])) // 2 - bb[0]
     draw.text((x, y), text, font=font, fill=0)
@@ -135,7 +135,7 @@ def draw_day_bar(draw, sched, phase, minute, y, fonts):
         tx = x(h * 60) - (bb[2] - bb[0]) // 2
         tx = min(max(tx, 2), W - 2 - (bb[2] - bb[0]))
         draw.text((tx, ly), t, font=fonts['tiny'], fill=0)
-    # Area kept white on the dots: marker, bar and hour labels.
+    # Area kept white on the lines: marker, bar and hour labels.
     return (2, y - 1, W - 3, ly + text_h(draw, "00", fonts['tiny']))
 
 
@@ -144,7 +144,7 @@ def build_image(now, sched, fonts):
     draw = ImageDraw.Draw(image)
     phase, left, elapsed = sched.status(now)
     minute = now.hour * 60 + now.minute + now.second / 60
-    plates = []   # boxes kept white when the dots are on
+    plates = []   # boxes kept white when the lines are on
 
     y = 8
     header = f"{phase.name}  ·  {phase.target} {label(phase.end)}".upper()
@@ -168,18 +168,18 @@ def build_image(now, sched, fonts):
     plates.append(draw_day_bar(draw, sched, phase, minute, bar_y, fonts))
     centered(draw, footer, fonts['time'], fy, plates)
 
-    if phase.id in DOTTED_PHASES:
-        image = on_dots(image, plates)
+    if phase.id in LINED_PHASES:
+        image = on_lines(image, plates)
     return image
 
 
-def on_dots(image, plates):
-    """Put the drawn content on a dotted background, on white plates."""
+def on_lines(image, plates):
+    """Put the drawn content on a diagonal-line background, on white plates."""
     bg = Image.new('1', (W, H), 255)
     d = ImageDraw.Draw(bg)
-    for row, cy in enumerate(range(GAP // 2, H, GAP)):
-        for cx in range(GAP // 2 + (row % 2) * GAP // 2, W, GAP):   # every other row shifted
-            d.rectangle([cx, cy, cx + DOT - 1, cy + DOT - 1], fill=0)
+    for k in range(-H, W, PERIOD):
+        for w in range(LINE):
+            d.line([(k + w, 0), (k + w + H, H)], fill=0)
     for x0, y0, x1, y1 in plates:
         d.rectangle([x0 - PAD, y0 - PAD, x1 + PAD, y1 + PAD], fill=255)
     ink = ImageChops.invert(image.convert('L')).point(lambda v: 255 if v else 0).convert('1')
