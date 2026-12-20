@@ -33,11 +33,13 @@ FONT_PATH = os.path.join(PICDIR, 'Font.ttc')
 W, H = 360, 240   # landscape
 
 # From the end of work until exercise the screen gets a diagonal-line
-# background, so stopping work is easy to notice. Back to white at exercise.
+# background and a thick black frame, so stopping work is easy to notice.
+# Back to white at exercise.
 LINED_PHASES = {'evening', 'wind', 'sleep'}
 LINE = 2           # line thickness in pixels
 PERIOD = 6         # one line every this many pixels
 PAD = 4            # white margin around each line of text on the lines
+FRAME = 6          # black frame thickness in pixels
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s: %(message)s')
 logger = logging.getLogger(__name__)
@@ -133,7 +135,7 @@ def draw_day_bar(draw, sched, phase, minute, y, fonts):
         t = f"{h:02d}"
         bb = draw.textbbox((0, 0), t, font=fonts['tiny'])
         tx = x(h * 60) - (bb[2] - bb[0]) // 2
-        tx = min(max(tx, 2), W - 2 - (bb[2] - bb[0]))
+        tx = min(max(tx, FRAME + 2), W - FRAME - 2 - (bb[2] - bb[0]))   # clear of the frame
         draw.text((tx, ly), t, font=fonts['tiny'], fill=0)
     # Area kept white on the lines: marker, bar and hour labels.
     return (2, y - 1, W - 3, ly + text_h(draw, "00", fonts['tiny']))
@@ -174,7 +176,7 @@ def build_image(now, sched, fonts):
 
 
 def on_lines(image, plates):
-    """Put the drawn content on a diagonal-line background, on white plates."""
+    """Put the drawn content on a diagonal-line background, on white plates, in a frame."""
     bg = Image.new('1', (W, H), 255)
     d = ImageDraw.Draw(bg)
     for k in range(-H, W, PERIOD):
@@ -184,6 +186,7 @@ def on_lines(image, plates):
         d.rectangle([x0 - PAD, y0 - PAD, x1 + PAD, y1 + PAD], fill=255)
     ink = ImageChops.invert(image.convert('L')).point(lambda v: 255 if v else 0).convert('1')
     bg.paste(0, mask=ink)
+    d.rectangle([0, 0, W - 1, H - 1], outline=0, width=FRAME)
     return bg
 
 
